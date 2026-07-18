@@ -1,0 +1,22 @@
+# build artifacts
+build/
+*.obj
+*.exe
+*.lib
+*.exp
+*.pdb
+
+# VLM model weights (GGUF) -- download via dl_models.sh, DO NOT commit (GBs)
+models/
+*.gguf
+
+# NES ROMs are copyrighted -- supply your own
+*.nes
+
+# recordings (large raw RGB); keep the rendered GIFs in docs/
+web/*.bin
+
+# logs / editor
+*.log
+.vs/
+.claude/

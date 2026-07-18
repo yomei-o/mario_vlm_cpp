@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.15)
+project(mario_vlm CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Headless NES (vendored LaiNES core, shared with the DQN project) + the VLM driver.
+file(GLOB LAINES_SRC third_party/laines/*.cpp third_party/laines/mappers/*.cpp)
+add_executable(vlm_mario vlm_mario.cpp nes.cpp ${LAINES_SRC})
+target_include_directories(vlm_mario PRIVATE . third_party/laines/include)
+if (MSVC)
+    target_compile_options(vlm_mario PRIVATE /O2 /permissive- /bigobj)
+    target_link_libraries(vlm_mario PRIVATE ws2_32)   # httplib (winsock)
+else()
+    target_compile_options(vlm_mario PRIVATE -O2)
+    find_package(Threads REQUIRED)
+    target_link_libraries(vlm_mario PRIVATE Threads::Threads)
+endif()
