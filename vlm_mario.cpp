@@ -29,11 +29,12 @@ static int vert_page(){ return R(0x00B5); }
 
 // ---- action set the VLM chooses from --------------------------------------
 struct Action { const char* name; uint8_t btn; const char* desc; };
+// No LEFT: this is a rightward-progress game and both VLMs misused LEFT to back
+// into enemies. Keeping the set forward-only removes the self-defeating retreats.
 static const Action ACTIONS[] = {
-    {"RIGHT",     (uint8_t)(nes::RIGHT | nes::B),          "run right"},
     {"RIGHTJUMP", (uint8_t)(nes::RIGHT | nes::A | nes::B), "run right and jump (clear gaps/enemies/pipes)"},
-    {"JUMP",      (uint8_t)(nes::A),                        "jump in place"},
-    {"LEFT",      (uint8_t)(nes::LEFT),                     "step left"},
+    {"RIGHT",     (uint8_t)(nes::RIGHT | nes::B),          "run right"},
+    {"JUMP",      (uint8_t)(nes::A),                        "jump straight up"},
     {"WAIT",      (uint8_t)0,                               "do nothing (let an enemy pass)"},
 };
 static const int NACT = sizeof(ACTIONS)/sizeof(ACTIONS[0]);
@@ -53,13 +54,17 @@ static std::string b64(const unsigned char* d, size_t n){
     return o;
 }
 
-// PNG-encode the current NES framebuffer and base64 it.
+// PNG-encode the current NES framebuffer (nearest-neighbor upscaled SCALEx so the
+// VLM can resolve small sprites like Goombas) and base64 it.
+static int g_scale = 2;   // 3x made Qwen2-VL's CPU image-encode exceed the timeout
 static std::string frame_b64(){
     const uint32_t* px = nes::pixels();
-    std::vector<unsigned char> rgb((size_t)nes::WIDTH*nes::HEIGHT*3);
-    for(int i=0;i<nes::WIDTH*nes::HEIGHT;i++){ uint32_t p=px[i]; rgb[i*3]=(p>>16)&0xFF; rgb[i*3+1]=(p>>8)&0xFF; rgb[i*3+2]=p&0xFF; }
+    int W=nes::WIDTH, H=nes::HEIGHT, s=g_scale, OW=W*s, OH=H*s;
+    std::vector<unsigned char> rgb((size_t)OW*OH*3);
+    for(int y=0;y<OH;y++){ int sy=y/s; for(int x=0;x<OW;x++){ int sx=x/s; uint32_t p=px[sy*W+sx];
+        size_t o=((size_t)y*OW+x)*3; rgb[o]=(p>>16)&0xFF; rgb[o+1]=(p>>8)&0xFF; rgb[o+2]=p&0xFF; } }
     int len=0;
-    unsigned char* png = stbi_write_png_to_mem(rgb.data(), nes::WIDTH*3, nes::WIDTH, nes::HEIGHT, 3, &len);
+    unsigned char* png = stbi_write_png_to_mem(rgb.data(), OW*3, OW, OH, 3, &len);
     std::string out = png ? b64(png, len) : std::string();
     if(png) STBIW_FREE(png);
     return out;
@@ -85,11 +90,17 @@ static std::string extract_content(const std::string& body){
     return out;
 }
 
-// Pick the action whose name appears (first) in the VLM reply; default RIGHT.
+// Pick the action named in the VLM reply. Match by EARLIEST position, and on a tie
+// prefer the LONGEST name -- so "RIGHTJUMP" wins over its substrings "RIGHT"/"JUMP"
+// (the reply "RIGHTJUMP" must not be mis-read as RIGHT). Default RIGHT.
 static int parse_action(const std::string& reply){
     std::string up; for(char c: reply) up += (char)toupper((unsigned char)c);
-    int best=-1; size_t bestpos=std::string::npos;
-    for(int a=0;a<NACT;a++){ size_t p=up.find(ACTIONS[a].name); if(p!=std::string::npos && p<bestpos){ bestpos=p; best=a; } }
+    int best=-1; size_t bestpos=std::string::npos; size_t bestlen=0;
+    for(int a=0;a<NACT;a++){
+        size_t p=up.find(ACTIONS[a].name), len=strlen(ACTIONS[a].name);
+        if(p==std::string::npos) continue;
+        if(p<bestpos || (p==bestpos && len>bestlen)){ bestpos=p; bestlen=len; best=a; }
+    }
     return best<0 ? 0 : best;
 }
 
@@ -112,11 +123,14 @@ int main(int argc, char** argv){
     cli.set_read_timeout(180, 0); cli.set_write_timeout(30, 0); cli.set_connection_timeout(10,0);
 
     const std::string sys =
-        "You are an expert playing Super Mario Bros (NES). You see the game screen. "
-        "Mario is the small red/brown character. Goal: reach the flagpole on the far RIGHT, "
-        "avoid enemies (Goombas/Koopas) and don't fall into gaps. "
-        "Reply with EXACTLY ONE action word: RIGHT, RIGHTJUMP, JUMP, LEFT, or WAIT. "
-        "Use RIGHTJUMP to clear pipes, gaps, or enemies. No explanation.";
+        "You control Mario in Super Mario Bros (NES). The image is the current screen. "
+        "Mario is the small character on the left/middle; he must travel RIGHT to the flagpole. "
+        "Danger is everywhere: a GOOMBA is a small brown mushroom-shaped enemy walking on the ground, "
+        "a KOOPA is a green turtle, plus green PIPES and GAPS in the floor. "
+        "RULE OF THUMB: if you see ANY enemy, pipe, or gap ahead of Mario, answer RIGHTJUMP "
+        "(a running jump clears it and is almost always safe). Only answer RIGHT when the ground "
+        "ahead is totally empty and flat. When in doubt, choose RIGHTJUMP rather than RIGHT. "
+        "Answer with EXACTLY ONE word: RIGHTJUMP, RIGHT, JUMP, or WAIT. No other text.";
 
     // MRUN recording (RGB frames, like the DQN project's web viewer format).
     FILE* mf = std::fopen(out_mrun, "wb");
