@@ -26,6 +26,14 @@ static int player_state(){ return R(0x000E); }
 static int float_state(){ return R(0x001D); }
 static int lives(){ return R(0x075A); }
 static int vert_page(){ return R(0x00B5); }
+static int enemy_level_x(int i){ return R(0x006E+i)*256 + R(0x0087+i); }
+// Is an active enemy within `within` px just ahead of Mario? (RAM heads-up for the
+// VLM -- small sprites like a Goomba are easy for a small model to miss.)
+static bool enemy_ahead(int within){
+    int lx=R(0x006D)*256+R(0x0086);
+    for(int i=0;i<5;i++){ if(R(0x000F+i)==0) continue; int rel=enemy_level_x(i)-lx; if(rel>=0 && rel<=within) return true; }
+    return false;
+}
 
 // ---- action set the VLM chooses from --------------------------------------
 struct Action { const char* name; uint8_t btn; const char* desc; };
@@ -149,9 +157,11 @@ int main(int argc, char** argv){
         // hybrid: we don't choose the action, just nudge the prompt from game state.
         int cx=level_x();
         if(cx > prog_x+4){ prog_x=cx; stall=0; } else ++stall;
-        std::string hint = stall>=2
-            ? " NOTE: Mario is STUCK against an obstacle directly ahead (a pipe or wall) and not moving forward -- you MUST answer RIGHTJUMP to jump over it."
-            : "";
+        std::string hint;
+        if(enemy_ahead(56))
+            hint += " NOTE: an ENEMY is right in front of Mario -- answer RIGHTJUMP now to jump over it.";
+        else if(stall>=2)
+            hint += " NOTE: Mario is STUCK against an obstacle directly ahead (a pipe or wall) and not moving forward -- you MUST answer RIGHTJUMP to jump over it.";
         std::string img = frame_b64();
         std::string body =
             "{\"model\":\"vlm\",\"temperature\":0.1,\"max_tokens\":16,\"messages\":["
