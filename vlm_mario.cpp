@@ -31,11 +31,12 @@ static int vert_page(){ return R(0x00B5); }
 struct Action { const char* name; uint8_t btn; const char* desc; };
 // No LEFT: this is a rightward-progress game and both VLMs misused LEFT to back
 // into enemies. Keeping the set forward-only removes the self-defeating retreats.
+// Only forward actions. "JUMP straight up" was dropped: the VLM kept picking it
+// near enemies, going nowhere and getting hit. Any jump is a forward RIGHTJUMP.
 static const Action ACTIONS[] = {
     {"RIGHTJUMP", (uint8_t)(nes::RIGHT | nes::A | nes::B), "run right and jump (clear gaps/enemies/pipes)"},
     {"RIGHT",     (uint8_t)(nes::RIGHT | nes::B),          "run right"},
-    {"JUMP",      (uint8_t)(nes::A),                        "jump straight up"},
-    {"WAIT",      (uint8_t)0,                               "do nothing (let an enemy pass)"},
+    {"WAIT",      (uint8_t)0,                               "do nothing (let an enemy pass, then jump)"},
 };
 static const int NACT = sizeof(ACTIONS)/sizeof(ACTIONS[0]);
 
@@ -130,7 +131,7 @@ int main(int argc, char** argv){
         "RULE OF THUMB: if you see ANY enemy, pipe, or gap ahead of Mario, answer RIGHTJUMP "
         "(a running jump clears it and is almost always safe). Only answer RIGHT when the ground "
         "ahead is totally empty and flat. When in doubt, choose RIGHTJUMP rather than RIGHT. "
-        "Answer with EXACTLY ONE word: RIGHTJUMP, RIGHT, JUMP, or WAIT. No other text.";
+        "Answer with EXACTLY ONE word: RIGHTJUMP, RIGHT, or WAIT. No other text.";
 
     // MRUN recording (RGB frames, like the DQN project's web viewer format).
     FILE* mf = std::fopen(out_mrun, "wb");
@@ -141,13 +142,21 @@ int main(int argc, char** argv){
         for(uint32_t i=0;i<W*H;i++){ uint32_t p=px[i]; rgb[i*3]=(p>>16)&0xFF; rgb[i*3+1]=(p>>8)&0xFF; rgb[i*3+2]=p&0xFF; }
         std::fwrite(rgb.data(),1,rgb.size(),mf); ++nframes; };
 
-    int maxx=0;
+    int maxx=0, prog_x=level_x(), stall=0;
     for(int turn=0; turn<max_turns; ++turn){
+        // stuck detection: if Mario hasn't advanced for a couple of turns he's
+        // jammed against an obstacle (a pipe/wall) -> tell the VLM to jump. Light
+        // hybrid: we don't choose the action, just nudge the prompt from game state.
+        int cx=level_x();
+        if(cx > prog_x+4){ prog_x=cx; stall=0; } else ++stall;
+        std::string hint = stall>=2
+            ? " NOTE: Mario is STUCK against an obstacle directly ahead (a pipe or wall) and not moving forward -- you MUST answer RIGHTJUMP to jump over it."
+            : "";
         std::string img = frame_b64();
         std::string body =
             "{\"model\":\"vlm\",\"temperature\":0.1,\"max_tokens\":16,\"messages\":["
             "{\"role\":\"system\",\"content\":\"" + json_escape(sys) + "\"},"
-            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Mario is at this screen. Which single action next?\"},"
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" + json_escape("Mario is at this screen. Which single action next?" + hint) + "\"},"
             "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64," + img + "\"}}]}]}";
 
         auto res = cli.Post("/v1/chat/completions", body, "application/json");
